@@ -1,6 +1,15 @@
 "use strict";
-const blocks = [[14,18],[20,24],[26,33],[35,40],[42,48],[50,55],[59,77]];
-const rows = blocks.flatMap(([a,b]) => Array.from({length:b-a+1}, (_,i) => a+i));
+const layouts = {
+  80: [[14,18],[20,24],[26,33],[35,40],[42,48],[50,55],[59,77]],
+  84: [[14,18],[20,24],[26,33],[35,40],[42,48],[50,54],[56,59],[63,81]]
+};
+function totalRow(data) {
+  if (data.values[83] && data.values[83][1]==="Project Totals") return 84;
+  if (data.values[79] && data.values[79][1]==="Project Totals") return 80;
+  return 0;
+}
+function blocksFor(data) { return layouts[totalRow(data)] || []; }
+function rowsFor(data) { return blocksFor(data).flatMap(([a,b]) => Array.from({length:b-a+1}, (_,i) => a+i)); }
 const actions = {
   amount: ["Enter Fixed Amount","Select a detail row. Enter the invoice amount for this period before retention.","Apply amount"],
   check: ["Check Before Billing","Review the active SOV application for billing errors and credits.","Check rows"],
@@ -18,16 +27,16 @@ function issue(values, formulas, types) {
 }
 async function snapshot(ctx,s) {
   ctx.workbook.application.calculate("Full");
-  const data=s.getRange("A1:K80").load("values,formulas,valueTypes,text");
+  const data=s.getRange("A1:K84").load("values,formulas,valueTypes,text");
   s.load("name,id"); s.protection.load("protected");
   await ctx.sync();
   return data;
 }
 function matches(data) {
-  return data.values[11][8]==="Invoice This Period" && data.values[79][1]==="Project Totals";
+  return data.values[11][8]==="Invoice This Period" && totalRow(data)>0;
 }
 function issues(data) {
-  return rows.map(r => [r,issue(...[data.values,data.formulas,data.valueTypes].map(grid => grid[r-1].slice(3,9)))])
+  return rowsFor(data).map(r => [r,issue(...[data.values,data.formulas,data.valueTypes].map(grid => grid[r-1].slice(3,9)))])
     .filter(([,msg]) => msg);
 }
 function dateSerial(text) {
@@ -38,10 +47,11 @@ function dateSerial(text) {
 async function catalog(ctx) {
   const sheets=ctx.workbook.worksheets.load("items/name");
   await ctx.sync();
-  const info=sheets.items.map(s=>({s,invoice:s.getRange("I12").load("values"),total:s.getRange("B80").load("values"),number:s.getRange("I2").load("values")}));
+  const info=sheets.items.map(s=>({s,invoice:s.getRange("I12").load("values"),b80:s.getRange("B80").load("values"),b84:s.getRange("B84").load("values"),number:s.getRange("I2").load("values")}));
   for (const {s} of info) s.protection.load("protected");
   await ctx.sync();
-  return info.filter(x=>x.invoice.values[0][0]==="Invoice This Period" && x.total.values[0][0]==="Project Totals")
+  return info.map(x=>({...x,totalRow:x.b84.values[0][0]==="Project Totals"?84:x.b80.values[0][0]==="Project Totals"?80:0}))
+    .filter(x=>x.invoice.values[0][0]==="Invoice This Period" && x.totalRow>0)
     .sort((a,b)=>a.number.values[0][0]-b.number.values[0][0]);
 }
 function prefix(name) { return "'"+name.replace(/'/g,"''")+"'!"; }
@@ -68,9 +78,9 @@ async function refresh(ctx) {
   headers.format.fill.color="#DC143C"; headers.format.font.color="white"; headers.format.font.bold=true;
   const end=7+apps.length;
   if (!used.isNullObject && used.rowIndex+used.rowCount>end) log.getRange("A"+(end+1)+":J"+(used.rowIndex+used.rowCount)).clear("Contents");
-  log.getRange("A8:J"+end).formulas=apps.map(({s},i)=>{
+  log.getRange("A8:J"+end).formulas=apps.map(({s,totalRow:t},i)=>{
     const p=prefix(s.name), r=i+8;
-    return ["I2","I4","I5","E80","I80"].map(a=>"="+p+a).concat(["="+p+"G80+"+p+"I80",
+    return ["I2","I4","I5","E"+t,"I"+t].map(a=>"="+p+a).concat(["="+p+"G"+t+"+"+p+"I"+t,
       '=IF(OR(COUNT($B$4:$B$5)<>2,$B$4<=0,$B$5<$B$4,C'+r+'<=0),"",MAX(0,MIN(1,(C'+r+'-$B$4+1)/($B$5-$B$4+1))))',
       '=IF(D'+r+'=0,"",F'+r+'/D'+r+')','=IF(COUNT(G'+r+':H'+r+')=2,(H'+r+'-G'+r+')*100,"")',s.protection.protected?"Completed / locked":"Open"]);
   });
@@ -97,9 +107,10 @@ async function rollover(ctx,s,data,start,end) {
     dest.tabColor="";
     dest.getRange("I2").values=[[n+1]];
     dest.getRange("I4:I5").values=[[start],[end]];
-    for (const [a,b] of blocks) dest.getRange("G"+a+":G"+b).values=data.values.slice(a-1,b).map(v=>[v[5]]);
+    const activeBlocks=blocksFor(data), activeRows=rowsFor(data);
+    for (const [a,b] of activeBlocks) dest.getRange("G"+a+":G"+b).values=data.values.slice(a-1,b).map(v=>[v[5]]);
     const result=await snapshot(ctx,dest);
-    for (const r of rows) {
+    for (const r of activeRows) {
       const invoice=result.values[r-1][8];
       if (typeof invoice!=="number" || Math.abs(invoice)>0.000001) throw Error("Opening invoice did not reset on row "+r+".");
     }
@@ -131,7 +142,7 @@ async function execute(ctx) {
   if (s.protection.protected) throw Error("Select the open billing application.");
   const cell=ctx.workbook.getActiveCell().load("rowIndex"); await ctx.sync();
   const r=cell.rowIndex+1;
-  if (!rows.includes(r)) throw Error("Select a milestone or change-order detail row.");
+  if (!rowsFor(data).includes(r)) throw Error("Select a milestone or change-order detail row.");
   const value=data.values[r-1], amount=el("amount").valueAsNumber;
   if (typeof value[4]!=="number" || value[4]===0) throw Error("Check the contract value in E"+r+".");
   const prior=value[6]===""?0:value[6];
