@@ -38,7 +38,7 @@ function dateSerial(text) {
 async function catalog(ctx) {
   const sheets=ctx.workbook.worksheets.load("items/name");
   await ctx.sync();
-  const info=sheets.items.map(s=>({s,invoice:s.getRange("I12").load("values"),total:s.getRange("B80").load("values"),number:s.getRange("I2").load("values"),project:s.getRange("C7").load("text,numberFormat")}));
+  const info=sheets.items.map(s=>({s,invoice:s.getRange("I12").load("values"),total:s.getRange("B80").load("values"),number:s.getRange("I2").load("values")}));
   for (const {s} of info) s.protection.load("protected");
   await ctx.sync();
   return info.filter(x=>x.invoice.values[0][0]==="Invoice This Period" && x.total.values[0][0]==="Project Totals")
@@ -60,10 +60,7 @@ async function refresh(ctx) {
   }
   const used=log.getUsedRangeOrNullObject(true).load("rowIndex,rowCount");
   await ctx.sync();
-  const start=prefix(apps[0].s.name);
   log.getRange("A1:A5").values=[["PROJECT BILLING LOG"],["Project Number"],["Project Name"],["Project Start"],["Project Finish"]];
-  log.getRange("B2:B3").formulas=[['=IF('+start+'C7="","",'+start+'C7)'],['='+start+'C6&""']];
-  log.getRange("B2").numberFormat=apps[0].project.numberFormat;
   log.getRange("B4:B5").numberFormat=[["mmm d, yyyy"],["mmm d, yyyy"]];
   log.getRange("C4").formulas=[['=IF(COUNT(B4:B5)<>2,"Enter both project dates.",IF(OR(B4<=0,B5<B4),"Check project dates.",""))']];
   const headers=log.getRange("A7:J7");
